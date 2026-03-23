@@ -1,0 +1,659 @@
+
+<div style="background:#03070f;border-radius:12px;overflow:hidden;width:100%;position:relative;user-select:none">
+<canvas id="uc" style="display:block;width:100%;height:520px"></canvas>
+<div id="hud" style="position:absolute;top:14px;left:18px;right:18px;display:flex;justify-content:space-between;align-items:center;pointer-events:none">
+  <div id="stageLabel" style="color:#00e5be;font-size:13px;font-weight:500;letter-spacing:.06em;font-family:sans-serif;background:rgba(3,7,15,.7);padding:5px 14px;border-radius:20px;border:1px solid rgba(0,229,190,.25)">Stage 1 — Voltage applied</div>
+  <div style="display:flex;align-items:center;gap:10px">
+    <div id="timerBar" style="width:160px;height:4px;background:rgba(255,255,255,.12);border-radius:2px;overflow:hidden">
+      <div id="timerFill" style="height:100%;width:0%;background:#00e5be;border-radius:2px;transition:width .08s linear"></div>
+    </div>
+    <span id="timerText" style="color:#00b89a;font-size:12px;font-family:sans-serif;min-width:40px">0:00</span>
+  </div>
+</div>
+<div style="position:absolute;bottom:12px;left:0;right:0;display:flex;justify-content:center;gap:8px;pointer-events:none">
+  <div id="stageDesc" style="background:rgba(3,7,15,.78);color:#ccddd8;font-size:12px;font-family:sans-serif;padding:5px 16px;border-radius:20px;border:1px solid rgba(0,184,154,.2);max-width:520px;text-align:center;line-height:1.4"></div>
+</div>
+<div style="position:absolute;top:14px;right:18px;pointer-events:auto">
+  <button id="playBtn" style="background:rgba(0,229,190,.15);border:1px solid rgba(0,229,190,.4);color:#00e5be;font-size:12px;padding:5px 14px;border-radius:20px;cursor:pointer;font-family:sans-serif">Pause</button>
+</div>
+</div>
+<script>
+const cv=document.getElementById('uc');
+const ctx=cv.getContext('2d');
+let W,H; 
+function resize(){W=cv.offsetWidth;H=cv.offsetHeight;cv.width=W*devicePixelRatio;cv.height=H*devicePixelRatio;ctx.scale(devicePixelRatio,devicePixelRatio);}
+resize();
+
+const TOTAL=60;
+const TEAL='#00e5be', TEAL2='#00b8a0', CYAN='#00c8e0', NAVY='#03070f', DARK='#060f28', MID='#0a1a3a';
+const WHITE='#e8f4f2', DIMW='#8abaaf';
+
+let t=0, paused=false, raf;
+let lastTime=null;
+
+const stages=[
+  {start:0,   end:8,   label:'Stage 1 — Voltage applied to crystal',  desc:'Alternating electrical voltage is applied to the piezoelectric crystal (PZT) in the transducer.'},
+  {start:8,   end:16,  label:'Stage 2 — Crystal deformation',          desc:'The crystal deforms (expands & contracts) at the same frequency as the applied voltage — producing mechanical vibration.'},
+  {start:16,  end:26,  label:'Stage 3 — Wave pulse emission',           desc:'Rapid vibrations generate a short burst of high-frequency sound waves (1–20 MHz) that travel into the body.'},
+  {start:26,  end:38,  label:'Stage 4 — Propagation through tissue',   desc:'Waves pass through skin, fat, muscle and organs at ~1,540 m/s. Each tissue layer has different acoustic impedance.'},
+  {start:38,  end:48,  label:'Stage 5 — Echo reflection & return',      desc:'At tissue boundaries, waves partially reflect back. The transducer detects these echoes — acting as a receiver.'},
+  {start:48,  end:56,  label:'Stage 6 — Signal processing',             desc:'The returned echoes are amplified, time-gain compensated, and converted to digital signals by the processor.'},
+  {start:56,  end:60,  label:'Stage 7 — Image formation',               desc:'Echo depth (from travel time) and brightness (from amplitude) are mapped to build a real-time B-mode scan image.'},
+];
+
+function getStage(sec){
+  for(let s of stages) if(sec>=s.start&&sec<s.end) return s;
+  return stages[stages.length-1];
+}
+
+function easeInOut(t){return t<.5?2*t*t:1-(-2*t+2)**2/2;}
+function lerp(a,b,t){return a+(b-a)*t;}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+function phase(start,end,sec){return clamp((sec-start)/(end-start),0,1);}
+
+function hexA(hex,a){
+  const r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+function drawBackground(){
+  ctx.fillStyle=NAVY; ctx.fillRect(0,0,W,H);
+  // subtle grid
+  ctx.strokeStyle='rgba(0,229,190,0.04)'; ctx.lineWidth=1;
+  for(let x=0;x<W;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();}
+  for(let y=0;y<H;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+  // scan line glow at top
+  const sg=ctx.createLinearGradient(0,0,W,0);
+  sg.addColorStop(0,hexA(TEAL,0));sg.addColorStop(.5,hexA(TEAL,.06));sg.addColorStop(1,hexA(TEAL,0));
+  ctx.fillStyle=sg;ctx.fillRect(0,0,W,3);
+}
+
+function drawCrystal(cx,cy,w,h,voltage,t){
+  // Crystal body with deformation effect
+  const deform=voltage*Math.sin(t*Math.PI*2)*6;
+  const cw=w+deform; const ch=h-deform*0.5;
+
+  // Outer housing
+  ctx.fillStyle='#0d1e3c';
+  ctx.strokeStyle='#1a3460';
+  ctx.lineWidth=1.5;
+  roundRect(ctx,cx-w/2-8,cy-h/2-8,w+16,h+16,6);
+  ctx.fill();ctx.stroke();
+
+  // Crystal lattice lines
+  const cols=8; const rows=5;
+  const cxl=cx-cw/2; const cyl2=cy-ch/2;
+  ctx.strokeStyle=hexA(TEAL,0.18); ctx.lineWidth=0.5;
+  for(let i=0;i<=cols;i++){
+    const x=cxl+i*(cw/cols);
+    ctx.beginPath();ctx.moveTo(x,cyl2);ctx.lineTo(x,cyl2+ch);ctx.stroke();
+  }
+  for(let j=0;j<=rows;j++){
+    const y=cyl2+j*(ch/rows);
+    ctx.beginPath();ctx.moveTo(cxl,y);ctx.lineTo(cxl+cw,y);ctx.stroke();
+  }
+
+  // Crystal fill with teal glow based on voltage
+  const alpha=0.08+Math.abs(voltage)*0.35;
+  ctx.fillStyle=hexA(TEAL,alpha);
+  roundRect(ctx,cx-cw/2,cy-ch/2,cw,ch,3);ctx.fill();
+
+  // Crystal border
+  ctx.strokeStyle=hexA(TEAL,0.3+Math.abs(voltage)*0.5); ctx.lineWidth=1.5;
+  roundRect(ctx,cx-cw/2,cy-ch/2,cw,ch,3);ctx.stroke();
+
+  // Electrode plates
+  ctx.fillStyle=voltage>0?hexA(TEAL,0.7):hexA(CYAN,0.7);
+  ctx.fillRect(cx-cw/2-3,cy-ch/2,3,ch);
+  ctx.fillStyle=voltage>0?hexA(CYAN,0.7):hexA(TEAL,0.7);
+  ctx.fillRect(cx+cw/2,cy-ch/2,3,ch);
+
+  // PZT label
+  ctx.fillStyle=hexA(WHITE,0.5);ctx.font='11px sans-serif';
+  ctx.textAlign='center';ctx.fillText('PZT',cx,cy+4);
+}
+
+function roundRect(ctx,x,y,w,h,r){
+  ctx.beginPath();ctx.moveTo(x+r,y);ctx.lineTo(x+w-r,y);ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+  ctx.lineTo(x+w,y+h-r);ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  ctx.lineTo(x+r,y+h);ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+  ctx.lineTo(x,y+r);ctx.quadraticCurveTo(x,y,x+r,y);ctx.closePath();
+}
+
+function drawVoltageWave(startX,endX,cy,t,amplitude,color,active){
+  if(!active) return;
+  ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=2;
+  for(let x=startX;x<=endX;x+=2){
+    const px=(x-startX)/(endX-startX);
+    const y=cy+amplitude*Math.sin((px*6-t*8)*Math.PI);
+    if(x===startX)ctx.moveTo(x,y); else ctx.lineTo(x,y);
+  }
+  ctx.stroke();
+  // Label
+  ctx.fillStyle=color;ctx.font='bold 11px sans-serif';ctx.textAlign='left';
+  ctx.fillText('~V',startX,cy-amplitude-8);
+}
+
+function drawWirePulse(x1,y1,x2,y2,progress,color){
+  if(progress<=0)return;
+  const px=lerp(x1,x2,Math.min(progress,1));
+  const py=lerp(y1,y2,Math.min(progress,1));
+  ctx.strokeStyle=color;ctx.lineWidth=2;
+  ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(px,py);ctx.stroke();
+  // Arrow dot
+  if(progress>0){
+    ctx.beginPath();ctx.arc(px,py,3,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();
+  }
+}
+
+function drawTissueLayers(startX,topY,layerW,sec){
+  const layers=[
+    {name:'Skin',     h:18,  color:'#1a4a3a', border:'#2a7a5a'},
+    {name:'Fat',      h:28,  color:'#0f2e28', border:'#1a5040'},
+    {name:'Muscle',   h:50,  color:'#0a2235', border:'#154a60'},
+    {name:'Organ',    h:60,  color:'#08182e', border:'#0f3050'},
+    {name:'Bone',     h:22,  color:'#06121e', border:'#0a2030'},
+  ];
+  let y=topY;
+  ctx.save();
+  layers.forEach((l,i)=>{
+    const revealed=phase(16,26,sec);
+    if(revealed<=0&&sec<14) return;
+    const alpha=sec<14?1:clamp(revealed*6-i*0.8,0,1);
+    ctx.globalAlpha=alpha;
+    ctx.fillStyle=l.color;ctx.strokeStyle=l.border;ctx.lineWidth=1;
+    ctx.fillRect(startX,y,layerW,l.h);ctx.strokeRect(startX,y,layerW,l.h);
+    ctx.fillStyle=hexA(DIMW,0.7);ctx.font='10px sans-serif';ctx.textAlign='left';
+    ctx.fillText(l.name,startX+4,y+l.h/2+4);
+    y+=l.h;
+  });
+  ctx.globalAlpha=1;ctx.restore();
+  return layers;
+}
+
+function drawWavePulses(emitX,topY,sec,layers){
+  const emitPhase=phase(16,60,sec);
+  if(emitPhase<=0)return;
+
+  const totalDepth=layers.reduce((s,l)=>s+l.h,0);
+  const waveT=(sec%2.2)/2.2;
+  const maxY=topY+totalDepth;
+
+  // Multiple wave pulses
+  const numWaves=Math.floor(emitPhase*5)+1;
+  for(let wi=0;wi<Math.min(numWaves,4);wi++){
+    const wOffset=wi*0.4;
+    const wavePhase=(((sec/2.2)+wOffset)%1);
+    const waveY=topY+wavePhase*totalDepth*1.1;
+    if(waveY>maxY+20)continue;
+
+    const brightness=clamp(1-wavePhase*0.6,0.2,1);
+    const ww=60+wi*15;
+
+    // Wave arc shape
+    ctx.strokeStyle=hexA(TEAL,brightness*0.85);ctx.lineWidth=2.5-wi*0.3;
+    ctx.beginPath();
+    for(let dx=-ww/2;dx<=ww/2;dx+=3){
+      const px=emitX+dx;
+      const waveCurve=Math.cos((dx/ww)*Math.PI)*8;
+      const py=waveY-waveCurve;
+      if(dx===-ww/2)ctx.moveTo(px,py); else ctx.lineTo(px,py);
+    }
+    ctx.stroke();
+
+    // Side ripples
+    ctx.strokeStyle=hexA(TEAL,brightness*0.35);ctx.lineWidth=1;
+    [-1,1].forEach(side=>{
+      ctx.beginPath();
+      for(let dx=0;dx<=ww/2+10;dx+=3){
+        const px=emitX+side*dx;
+        const waveCurve=Math.cos((dx/(ww/2+10))*Math.PI*0.5)*5;
+        const py=waveY-waveCurve;
+        if(dx===0)ctx.moveTo(px,py); else ctx.lineTo(px,py);
+      }
+      ctx.stroke();
+    });
+  }
+
+  // Glow at emission point
+  const glowAlpha=0.15+0.1*Math.sin(sec*8);
+  const grd=ctx.createRadialGradient(emitX,topY,0,emitX,topY,40);
+  grd.addColorStop(0,hexA(TEAL,glowAlpha));grd.addColorStop(1,hexA(TEAL,0));
+  ctx.fillStyle=grd;ctx.beginPath();ctx.arc(emitX,topY,40,0,Math.PI*2);ctx.fill();
+}
+
+function drawEchoReturn(emitX,topY,sec,layers){
+  const echoPhase=phase(38,48,sec);
+  if(echoPhase<=0)return;
+  const totalDepth=layers.reduce((s,l)=>s+l.h,0);
+
+  // Returning echo waves moving upward
+  const numEchos=3;
+  for(let ei=0;ei<numEchos;ei++){
+    const eOffset=ei*0.35;
+    const ePhase=(((sec/2.2)+eOffset)%1);
+    const waveY=topY+totalDepth-(ePhase*totalDepth*1.1);
+    if(waveY<topY-10||waveY>topY+totalDepth+10)continue;
+
+    const brightness=clamp(1-ePhase*0.5,0.15,0.7)*echoPhase;
+    const ww=40+ei*10;
+
+    ctx.strokeStyle=hexA(CYAN,brightness);ctx.lineWidth=2;
+    ctx.beginPath();
+    for(let dx=-ww/2;dx<=ww/2;dx+=3){
+      const px=emitX+dx;
+      const waveCurve=-Math.cos((dx/ww)*Math.PI)*6;
+      const py=waveY-waveCurve;
+      if(dx===-ww/2)ctx.moveTo(px,py); else ctx.lineTo(px,py);
+    }
+    ctx.stroke();
+  }
+}
+
+function drawTransducer(cx,cy,w,sec){
+  const ph=phase(0,60,sec);
+  ctx.fillStyle='#0d1e3c';ctx.strokeStyle='#1e3a6a';ctx.lineWidth=1.5;
+  // Housing
+  roundRect(ctx,cx-w/2,cy-15,w,55,8);ctx.fill();ctx.stroke();
+  // Face / crystal array
+  ctx.fillStyle=hexA(TEAL,0.3+0.15*Math.sin(sec*6));
+  ctx.fillRect(cx-w/2+4,cy+30,w-8,10);
+  // Array lines
+  ctx.strokeStyle=hexA(TEAL,0.6);ctx.lineWidth=0.5;
+  for(let i=1;i<6;i++){
+    const ax=cx-w/2+4+i*(w-8)/6;
+    ctx.beginPath();ctx.moveTo(ax,cy+30);ctx.lineTo(ax,cy+40);ctx.stroke();
+  }
+  // LED indicator
+  const ledOn=sec>0&&sec<60;
+  ctx.beginPath();ctx.arc(cx+w/2-10,cy-6,4,0,Math.PI*2);
+  ctx.fillStyle=ledOn?TEAL:'#0a2030';ctx.fill();
+
+  // Label
+  ctx.fillStyle=hexA(WHITE,0.5);ctx.font='bold 10px sans-serif';ctx.textAlign='center';
+  ctx.fillText('Transducer',cx,cy+8);
+}
+
+function drawScanImage(startX,topY,w,h,sec){
+  const imgPhase=phase(56,60,sec);
+  if(imgPhase<=0)return;
+
+  ctx.save();ctx.globalAlpha=imgPhase;
+  // Screen background
+  ctx.fillStyle='#010a08';
+  roundRect(ctx,startX,topY,w,h,6);ctx.fill();
+  ctx.strokeStyle=hexA(TEAL,0.4);ctx.lineWidth=1;
+  roundRect(ctx,startX,topY,w,h,6);ctx.stroke();
+
+  // B-mode scan fan
+  const cx2=startX+w/2;const cy2=topY+10;const r=h*0.75;
+  ctx.save();
+  roundRect(ctx,startX+2,topY+2,w-4,h-4,5);ctx.clip();
+  for(let ang=-50;ang<=50;ang+=4){
+    for(let ri=0;ri<r;ri+=4){
+      const a=ang*Math.PI/180;
+      const px=cx2+ri*Math.sin(a);const py=cy2+ri*Math.cos(a);
+      const br=Math.random()*0.6+0.1;
+      ctx.fillStyle=`rgba(0,${Math.floor(br*220)},${Math.floor(br*160)},${br*0.9})`;
+      ctx.fillRect(px,py,3,3);
+    }
+  }
+  // Echo highlight
+  ctx.beginPath();ctx.arc(cx2-10,topY+h*0.45,12,0,Math.PI*2);
+  ctx.fillStyle='rgba(0,200,160,0.25)';ctx.fill();
+  ctx.strokeStyle=TEAL;ctx.lineWidth=1;ctx.stroke();
+  ctx.restore();
+
+  // Screen label
+  ctx.fillStyle=hexA(TEAL,0.8);ctx.font='bold 10px sans-serif';ctx.textAlign='center';
+  ctx.fillText('B-Mode Image',startX+w/2,topY+h+14);
+  ctx.restore();
+}
+
+function drawProcessor(cx,cy,w,h,sec){
+  const procPhase=phase(48,60,sec);
+  if(procPhase<=0)return;
+  ctx.save();ctx.globalAlpha=procPhase;
+
+  ctx.fillStyle='#060f28';ctx.strokeStyle=hexA(TEAL,0.35);ctx.lineWidth=1;
+  roundRect(ctx,cx-w/2,cy-h/2,w,h,6);ctx.fill();ctx.stroke();
+
+  // Scan lines animation
+  const scanLine=((sec*50)%h);
+  ctx.fillStyle=hexA(TEAL,0.08);
+  ctx.fillRect(cx-w/2+2,cy-h/2+scanLine,w-4,2);
+
+  // Signal waveform
+  ctx.strokeStyle=hexA(TEAL,0.7);ctx.lineWidth=1.5;ctx.beginPath();
+  for(let xi=0;xi<w-8;xi+=2){
+    const xp=cx-w/2+4+xi;
+    const yp=cy+10*Math.sin((xi/12)+sec*4)*clamp(procPhase,0,1)*Math.exp(-xi/(w*0.4));
+    if(xi===0)ctx.moveTo(xp,yp);else ctx.lineTo(xp,yp);
+  }
+  ctx.stroke();
+
+  // Label
+  ctx.fillStyle=hexA(TEAL,0.8);ctx.font='bold 10px sans-serif';ctx.textAlign='center';
+  ctx.fillText('Signal processor',cx,cy+h/2+14);
+  ctx.restore();
+}
+
+function drawArrow(x1,y1,x2,y2,color,alpha,label){
+  ctx.save();ctx.globalAlpha=alpha;
+  ctx.strokeStyle=color;ctx.lineWidth=1.5;
+  ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+  // Arrowhead
+  const ang=Math.atan2(y2-y1,x2-x1);
+  ctx.fillStyle=color;ctx.beginPath();
+  ctx.moveTo(x2,y2);
+  ctx.lineTo(x2-10*Math.cos(ang-0.4),y2-10*Math.sin(ang-0.4));
+  ctx.lineTo(x2-10*Math.cos(ang+0.4),y2-10*Math.sin(ang+0.4));
+  ctx.closePath();ctx.fill();
+  if(label){ctx.fillStyle=color;ctx.font='10px sans-serif';ctx.textAlign='center';ctx.fillText(label,(x1+x2)/2,(y1+y2)/2-8);}
+  ctx.restore();
+}
+
+function draw(sec){
+  const W2=W,H2=H;
+  drawBackground();
+
+  // Layout
+  const midX=W2/2;
+  const crystalCX=midX*0.42, crystalCY=H2*0.38;
+  const crystalW=70, crystalH=80;
+  const tissueX=midX*0.72, tissueTopY=H2*0.14;
+  const tissueW=Math.min(W2*0.3,180);
+
+  const voltPhase=phase(0,8,sec);
+  const deformPhase=phase(8,16,sec);
+  const emitPhase=phase(16,26,sec);
+  const propPhase=phase(26,38,sec);
+  const echoPhase=phase(38,48,sec);
+  const procPhase=phase(48,56,sec);
+  const imagePhase=phase(56,60,sec);
+
+  // ─── Voltage source (left) ───────────────────────────────
+  const voltActive=voltPhase>0;
+  const voltX=midX*0.08, voltY=H2*0.38;
+  if(voltActive){
+    ctx.save();ctx.globalAlpha=clamp(voltPhase*3,0,1);
+    ctx.strokeStyle=hexA(CYAN,0.4);ctx.lineWidth=1.5;
+    ctx.strokeRect(voltX-25,voltY-40,50,60);
+    ctx.fillStyle='#060f28';ctx.fillRect(voltX-24,voltY-39,48,58);
+    // Voltage sign
+    ctx.fillStyle=CYAN;ctx.font='bold 18px sans-serif';ctx.textAlign='center';
+    ctx.fillText('~',voltX,voltY-10);
+    ctx.fillStyle=hexA(DIMW,0.8);ctx.font='10px sans-serif';
+    ctx.fillText('AC source',voltX,voltY+14);
+
+    // Voltage wave display above
+    const wvy=H2*0.14;
+    const voltage=Math.sin(sec*6*Math.PI);
+    ctx.strokeStyle=hexA(CYAN,0.6);ctx.lineWidth=1.5;ctx.beginPath();
+    for(let xi=0;xi<80;xi+=2){
+      const xp=voltX-40+xi;
+      const yp=wvy+18*Math.sin((xi/80*4-sec*6)*Math.PI);
+      if(xi===0)ctx.moveTo(xp,yp);else ctx.lineTo(xp,yp);
+    }
+    ctx.stroke();
+    // Axis
+    ctx.strokeStyle=hexA(DIMW,0.25);ctx.lineWidth=0.5;ctx.beginPath();ctx.moveTo(voltX-40,wvy);ctx.lineTo(voltX+40,wvy);ctx.stroke();
+    ctx.fillStyle=hexA(CYAN,0.7);ctx.font='10px sans-serif';ctx.textAlign='center';ctx.fillText('Voltage (~V)',voltX,wvy-26);
+
+    ctx.restore();
+  }
+
+  // Wire from voltage to crystal
+  const wireProgress=clamp(voltPhase*2,0,1);
+  drawWirePulse(voltX+25,voltY-20,crystalCX-crystalW/2-8,crystalCY-25,wireProgress,hexA(CYAN,0.7));
+  drawWirePulse(voltX+25,voltY+20,crystalCX-crystalW/2-8,crystalCY+25,wireProgress,hexA(TEAL,0.7));
+
+  // ─── Crystal ─────────────────────────────────────────────
+  const crystalActive=phase(0,60,sec)>0;
+  const voltage=crystalActive?Math.sin(sec*6*Math.PI):0;
+  const deformAmt=deformPhase>0?Math.abs(voltage)*deformPhase:Math.abs(voltage)*clamp(voltPhase*4,0,0.3);
+  drawCrystal(crystalCX,crystalCY,crystalW,crystalH,deformAmt,sec);
+
+  // Deformation arrows (Stage 2)
+  if(deformPhase>0){
+    const da=clamp(deformPhase*2,0,1);
+    const deformDir=Math.sin(sec*6*Math.PI);
+    const arrLen=15+Math.abs(deformDir)*12;
+    ctx.save();ctx.globalAlpha=da;
+    // Left electrode arrows
+    if(deformDir>0){
+      drawArrow(crystalCX-crystalW/2-3,crystalCY,crystalCX-crystalW/2-3-arrLen,crystalCY,CYAN,1);
+      drawArrow(crystalCX+crystalW/2+3,crystalCY,crystalCX+crystalW/2+3+arrLen,crystalCY,TEAL,1);
+    }else{
+      drawArrow(crystalCX-crystalW/2-3,crystalCY,crystalCX-crystalW/2-3+arrLen,crystalCY,CYAN,1);
+      drawArrow(crystalCX+crystalW/2+3,crystalCY,crystalCX+crystalW/2+3-arrLen,crystalCY,TEAL,1);
+    }
+    ctx.fillStyle=hexA(TEAL,0.8);ctx.font='10px sans-serif';ctx.textAlign='center';
+    ctx.fillText('deformation',crystalCX,crystalCY+crystalH/2+28);
+    ctx.restore();
+  }
+
+  // Frequency label on crystal
+  if(sec>4){
+    ctx.save();ctx.globalAlpha=clamp((sec-4)*0.5,0,1);
+    ctx.fillStyle=hexA(TEAL,0.7);ctx.font='10px sans-serif';ctx.textAlign='center';
+    ctx.fillText('1 – 20 MHz',crystalCX,crystalCY-crystalH/2-18);
+    ctx.restore();
+  }
+
+  // ─── Transducer body ─────────────────────────────────────
+  drawTransducer(tissueX+tissueW/2,tissueTopY-60,60,sec);
+
+  // ─── Tissue layers ───────────────────────────────────────
+  const layers=[
+    {name:'Skin',h:18},{name:'Fat',h:28},{name:'Muscle',h:50},{name:'Organ',h:60},{name:'Bone',h:22},
+  ];
+  const layerColors=['#1a4a3a','#0f2e28','#0a2235','#08182e','#06121e'];
+  const layerBorders=['#2a7a5a','#1a5040','#154a60','#0f3050','#0a2030'];
+  let ly=tissueTopY;
+  const layerReveal=clamp(emitPhase>0?emitPhase*3:propPhase>0?1:0,0,1);
+  layers.forEach((l,i)=>{
+    const alpha=clamp(layerReveal-i*0.15,0,1);
+    if(alpha<=0){ly+=l.h;return;}
+    ctx.save();ctx.globalAlpha=alpha;
+    ctx.fillStyle=layerColors[i];ctx.strokeStyle=layerBorders[i];ctx.lineWidth=1;
+    ctx.fillRect(tissueX,ly,tissueW,l.h);ctx.strokeRect(tissueX,ly,tissueW,l.h);
+    ctx.fillStyle=hexA(DIMW,0.65);ctx.font='10px sans-serif';ctx.textAlign='left';
+    ctx.fillText(l.name,tissueX+4,ly+l.h/2+4);
+    ctx.restore();
+    ly+=l.h;
+  });
+  const totalDepth=layers.reduce((s,l)=>s+l.h,0);
+
+  // ─── Propagating waves ───────────────────────────────────
+  if(emitPhase>0||propPhase>0){
+    const waveActive=emitPhase>0||propPhase>0||echoPhase>0;
+    const numW=4;
+    for(let wi=0;wi<numW;wi++){
+      const wPhase=((sec/2.0+wi*0.28)%1);
+      const wY=tissueTopY+wPhase*totalDepth*1.05;
+      if(wY>tissueTopY+totalDepth+15||wY<tissueTopY-5)continue;
+      const distFade=clamp(1-wPhase*0.5,0.2,1);
+      const stageAlpha=(emitPhase+propPhase)*distFade;
+      if(stageAlpha<=0)continue;
+
+      ctx.save();ctx.globalAlpha=stageAlpha;
+      // Primary wave
+      ctx.strokeStyle=TEAL;ctx.lineWidth=2;ctx.beginPath();
+      const ww2=tissueW*0.85;
+      for(let dx=-ww2/2;dx<=ww2/2;dx+=2){
+        const px=tissueX+tissueW/2+dx;
+        const curve=Math.cos((dx/ww2)*Math.PI)*7*(1-Math.abs(dx)/(ww2/2)*0.3);
+        const py=wY-curve*(wPhase<0.5?1:-0.2);
+        if(dx===-ww2/2)ctx.moveTo(px,py);else ctx.lineTo(px,py);
+      }
+      ctx.stroke();
+      // Secondary softer wave
+      ctx.strokeStyle=hexA(TEAL,0.3);ctx.lineWidth=1;ctx.beginPath();
+      for(let dx=-ww2/2;dx<=ww2/2;dx+=2){
+        const px=tissueX+tissueW/2+dx;
+        const py=wY+5-Math.cos((dx/ww2)*Math.PI)*4;
+        if(dx===-ww2/2)ctx.moveTo(px,py);else ctx.lineTo(px,py);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // ─── Echo return waves ────────────────────────────────────
+  if(echoPhase>0){
+    const numE=3;
+    for(let ei=0;ei<numE;ei++){
+      const ePhase=((sec/2.2+ei*0.35)%1);
+      const eY=tissueTopY+totalDepth-(ePhase*totalDepth*1.05);
+      if(eY<tissueTopY-15||eY>tissueTopY+totalDepth+5)continue;
+      const eFade=clamp(1-ePhase*0.55,0.15,0.75)*echoPhase;
+      ctx.save();ctx.globalAlpha=eFade;
+      ctx.strokeStyle=CYAN;ctx.lineWidth=1.8;ctx.beginPath();
+      const ew=tissueW*0.7;
+      for(let dx=-ew/2;dx<=ew/2;dx+=2){
+        const px=tissueX+tissueW/2+dx;
+        const curve=-Math.cos((dx/ew)*Math.PI)*5;
+        const py=eY-curve;
+        if(dx===-ew/2)ctx.moveTo(px,py);else ctx.lineTo(px,py);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+    // Echo bounce at boundary annotations
+    if(echoPhase>0.3){
+      ctx.save();ctx.globalAlpha=clamp((echoPhase-0.3)*2,0,1);
+      // Draw interface reflection points
+      let iy=tissueTopY+18;
+      [28,50,60].forEach(lh=>{
+        const rc=hexA(TEAL,0.25+0.1*Math.sin(sec*4));
+        ctx.strokeStyle=rc;ctx.lineWidth=1;ctx.setLineDash([3,3]);
+        ctx.beginPath();ctx.moveTo(tissueX,iy);ctx.lineTo(tissueX+tissueW,iy);ctx.stroke();
+        ctx.setLineDash([]);
+        iy+=lh;
+      });
+      ctx.restore();
+    }
+  }
+
+  // ─── Connection arrow: crystal → transducer ──────────────
+  if(emitPhase>0){
+    const a=clamp(emitPhase*3,0,1);
+    ctx.save();ctx.globalAlpha=a;
+    ctx.strokeStyle=hexA(TEAL,0.5);ctx.lineWidth=1;ctx.setLineDash([4,4]);
+    ctx.beginPath();ctx.moveTo(crystalCX+crystalW/2+12,crystalCY);ctx.lineTo(tissueX+tissueW/2,tissueTopY+28);ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // ─── Processor box ────────────────────────────────────────
+  const procBoxCX=crystalCX;const procBoxCY=crystalCY+crystalH/2+70;
+  const procBoxW=120;const procBoxH=44;
+  if(procPhase>0){
+    ctx.save();ctx.globalAlpha=clamp(procPhase*3,0,1);
+    ctx.fillStyle='#040c20';ctx.strokeStyle=hexA(TEAL,0.4);ctx.lineWidth=1;
+    roundRect(ctx,procBoxCX-procBoxW/2,procBoxCY-procBoxH/2,procBoxW,procBoxH,5);
+    ctx.fill();ctx.stroke();
+    // Waveform inside
+    ctx.strokeStyle=hexA(TEAL,0.8);ctx.lineWidth=1.5;ctx.beginPath();
+    for(let xi=0;xi<procBoxW-12;xi+=2){
+      const xp=procBoxCX-procBoxW/2+6+xi;
+      const decay=Math.exp(-xi/(procBoxW*0.3));
+      const yp=procBoxCY+12*Math.sin((xi/6)-sec*8)*decay;
+      if(xi===0)ctx.moveTo(xp,yp);else ctx.lineTo(xp,yp);
+    }
+    ctx.stroke();
+    ctx.fillStyle=hexA(TEAL,0.7);ctx.font='9px sans-serif';ctx.textAlign='center';
+    ctx.fillText('Signal processor',procBoxCX,procBoxCY+procBoxH/2+14);
+    ctx.restore();
+  }
+
+  // ─── B-mode image output ──────────────────────────────────
+  const imgX=tissueX+tissueW+22; const imgY=tissueTopY; const imgW=100; const imgH=totalDepth;
+  if(imagePhase>0){
+    ctx.save();ctx.globalAlpha=imagePhase;
+    ctx.fillStyle='#010a08';
+    roundRect(ctx,imgX,imgY,imgW,imgH,5);ctx.fill();
+    ctx.strokeStyle=hexA(TEAL,0.5);ctx.lineWidth=1;
+    roundRect(ctx,imgX,imgY,imgW,imgH,5);ctx.stroke();
+
+    // Fake scan image content
+    ctx.save();
+    roundRect(ctx,imgX+2,imgY+2,imgW-4,imgH-4,4);ctx.clip();
+    for(let ang=-50;ang<=50;ang+=5){
+      for(let ri=5;ri<imgH*0.95;ri+=4){
+        const a=ang*Math.PI/180;
+        const px=imgX+imgW/2+ri*Math.sin(a)*0.6;
+        const py=imgY+8+ri*Math.cos(a)*0.95;
+        const br=0.1+0.7*Math.abs(Math.sin(ri*0.15+ang*0.08));
+        ctx.fillStyle=`rgba(0,${Math.floor(br*210)},${Math.floor(br*150)},${br})`;
+        ctx.fillRect(px,py,2,2);
+      }
+    }
+    ctx.restore();
+    ctx.fillStyle=hexA(TEAL,0.85);ctx.font='bold 9px sans-serif';ctx.textAlign='center';
+    ctx.fillText('B-Mode',imgX+imgW/2,imgY+imgH+14);
+    ctx.restore();
+
+    // Arrow from tissue to image
+    ctx.save();ctx.globalAlpha=imagePhase;
+    ctx.strokeStyle=hexA(TEAL,0.5);ctx.lineWidth=1;ctx.setLineDash([4,4]);
+    ctx.beginPath();ctx.moveTo(tissueX+tissueW,imgY+imgH/2);ctx.lineTo(imgX,imgY+imgH/2);ctx.stroke();
+    ctx.setLineDash([]);ctx.restore();
+  }
+
+  // ─── Acoustic impedance labels (Stage 4) ─────────────────
+  if(propPhase>0.5){
+    const a=clamp((propPhase-0.5)*3,0,1);
+    ctx.save();ctx.globalAlpha=a*0.8;
+    // Z label at tissue borders
+    let zy=tissueTopY+18;
+    ['Z₁','Z₂','Z₃','Z₄'].forEach(zl=>{
+      ctx.fillStyle=hexA(DIMW,0.7);ctx.font='9px sans-serif';ctx.textAlign='right';
+      ctx.fillText(zl,tissueX-4,zy+4);
+      ctx.strokeStyle=hexA(DIMW,0.12);ctx.lineWidth=0.5;ctx.setLineDash([2,4]);
+      ctx.beginPath();ctx.moveTo(tissueX,zy);ctx.lineTo(tissueX+tissueW,zy);ctx.stroke();
+      ctx.setLineDash([]);
+      zy+=[28,50,60][['Z₁','Z₂','Z₃'].indexOf(zl)]||60;
+    });
+    ctx.restore();
+  }
+
+  // ─── Speed label (Stage 4) ───────────────────────────────
+  if(propPhase>0.2){
+    const a=clamp((propPhase-0.2)*2,0,1);
+    ctx.save();ctx.globalAlpha=a;
+    ctx.fillStyle=hexA(TEAL,0.8);ctx.font='bold 11px sans-serif';ctx.textAlign='center';
+    ctx.fillText('≈ 1,540 m/s',tissueX+tissueW/2,tissueTopY+totalDepth+22);
+    ctx.restore();
+  }
+}
+
+function updateHUD(sec){
+  const s=getStage(sec);
+  document.getElementById('stageLabel').textContent=s.label;
+  document.getElementById('stageDesc').textContent=s.desc;
+  const pct=(sec/TOTAL)*100;
+  document.getElementById('timerFill').style.width=pct+'%';
+  const m=Math.floor(sec/60);const ss=Math.floor(sec%60).toString().padStart(2,'0');
+  document.getElementById('timerText').textContent=m+':'+ss;
+}
+
+function frame(ts){
+  if(!paused){
+    if(lastTime===null)lastTime=ts;
+    const dt=(ts-lastTime)/1000;
+    lastTime=ts;
+    t=Math.min(t+dt,TOTAL);
+    if(t>=TOTAL)t=0;
+  } else lastTime=null;
+  draw(t);updateHUD(t);
+  raf=requestAnimationFrame(frame);
+}
+raf=requestAnimationFrame(frame);
+
+document.getElementById('playBtn').addEventListener('click',function(){
+  paused=!paused;this.textContent=paused?'Play':'Pause';
+});
+window.addEventListener('resize',()=>{resize();});
+</script>
